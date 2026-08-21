@@ -1,27 +1,43 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 
-DllCall("ole32\CoInitializeEx", "ptr", 0, "uint", 0x2)  ; COINIT_APARTMENTTHREADED
+DllCall("ole32\CoInitializeEx", "ptr", 0, "uint", 0x2)
 
 AE_EXE := "AfterFX.exe"
 SPOTIFY_EXE := "Spotify.exe"
 
-wasPlaying := false
+aeWasPlaying := false
+weSetPause := false   ; true only if *we* paused Spotify (so we know it's safe to resume)
+
 SetTimer(CheckLoop, 250)
 
 CheckLoop() {
-    global wasPlaying
-    playing := AE_IsPlayingAudio()
-    if (playing && !wasPlaying)
-        MediaCmd(SPOTIFY_EXE, 47)   ; APPCOMMAND_MEDIA_PAUSE
-    else if (!playing && wasPlaying)
-        MediaCmd(SPOTIFY_EXE, 46)   ; APPCOMMAND_MEDIA_PLAY
-    wasPlaying := playing
+    global aeWasPlaying, weSetPause
+
+    aePid := ProcessExist(AE_EXE)
+    aePlaying := aePid ? IsProcessAudioActive(aePid) : false
+
+    if (aePlaying && !aeWasPlaying) {
+        ; AE just started making sound.
+        ; Only pause Spotify if it's actually playing right now.
+        spPid := ProcessExist(SPOTIFY_EXE)
+        if (spPid && IsProcessAudioActive(spPid)) {
+            MediaCmd(SPOTIFY_EXE, 47)  ; APPCOMMAND_MEDIA_PAUSE
+            weSetPause := true
+        }
+    } else if (!aePlaying && aeWasPlaying) {
+        ; AE stopped. Only resume if we're the one who paused it.
+        if (weSetPause) {
+            MediaCmd(SPOTIFY_EXE, 46)  ; APPCOMMAND_MEDIA_PLAY
+            weSetPause := false
+        }
+    }
+    aeWasPlaying := aePlaying
 }
 
 MediaCmd(exe, cmd) {
     if WinExist("ahk_exe " exe)
-        PostMessage(0x319, 0, (cmd | 0xF000) << 16, , "ahk_exe " exe)
+        PostMessage(0x319, 0, cmd << 16, , "ahk_exe " exe)   ; fixed encoding
 }
 
 GUID(str) {
@@ -30,13 +46,13 @@ GUID(str) {
     return buf
 }
 
-AE_IsPlayingAudio() {
+; Check: is this PID's audio session currently Active (rendering sound)?
+IsProcessAudioActive(pid) {
     static CLSID_MMDeviceEnumerator := GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}")
     static IID_IMMDeviceEnumerator   := GUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
     static IID_IAudioSessionManager2 := GUID("{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}")
     static IID_IAudioSessionControl2 := GUID("{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}")
 
-    pid := ProcessExist(AE_EXE)
     if !pid
         return false
 
@@ -75,11 +91,9 @@ AE_IsPlayingAudio() {
 
         if ComCall(0, sessCtl, "ptr", IID_IAudioSessionControl2, "ptr*", &sessCtl2) = 0 {
             procId := 0
-            ComCall(14, sessCtl2, "uint*", &procId)
-            if (procId = pid) {
+            if ComCall(14, sessCtl2, "uint*", &procId) = 0 && procId = pid {
                 state := 0
-                ComCall(3, sessCtl2, "int*", &state)  ; 1 = Active
-                if (state = 1)
+                if ComCall(3, sessCtl2, "int*", &state) = 0 && state = 1
                     playing := true
             }
             ObjRelease(sessCtl2)
