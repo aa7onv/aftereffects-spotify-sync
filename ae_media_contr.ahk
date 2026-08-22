@@ -4,31 +4,84 @@
 DllCall("ole32\CoInitializeEx", "ptr", 0, "uint", 0x2)
 
 AE_EXE := "AfterFX.exe"
-SPOTIFY_EXE := "Spotify.exe"
+configPath := A_ScriptDir "\config.ini"
 
+; --- Load or create config ---
+if !FileExist(configPath) {
+    IniWrite("Spotify.exe", configPath, "Settings", "TargetExe")
+    IniWrite("Spotify", configPath, "Settings", "TargetLabel")
+}
+TARGET_EXE := IniRead(configPath, "Settings", "TargetExe", "Spotify.exe")
+TARGET_LABEL := IniRead(configPath, "Settings", "TargetLabel", "Spotify")
+
+; --- Common presets people can pick without typing ---
+PRESETS := Map(
+    "Spotify",  "Spotify.exe",
+    "Chrome",   "chrome.exe",
+    "Firefox",  "firefox.exe",
+    "Edge",     "msedge.exe",
+    "OperaGX",  "opera.exe",
+    "VLC",      "vlc.exe"
+)
+
+; --- Tray menu for switching target at runtime ---
+TraySetIcon("*")
+A_TrayMenu.Delete()
+for label, exe in PRESETS
+    A_TrayMenu.Add(label, SetTarget)
+A_TrayMenu.Add()
+A_TrayMenu.Add("Custom...", SetCustomTarget)
+A_TrayMenu.Add()
+A_TrayMenu.Add("Exit", (*) => ExitApp())
+A_TrayMenu.Default := "Custom..."
+UpdateTrayTip()
+
+SetTarget(itemLabel, *) {
+    global TARGET_EXE, TARGET_LABEL, configPath
+    TARGET_EXE := PRESETS[itemLabel]
+    TARGET_LABEL := itemLabel
+    IniWrite(TARGET_EXE, configPath, "Settings", "TargetExe")
+    IniWrite(TARGET_LABEL, configPath, "Settings", "TargetLabel")
+    UpdateTrayTip()
+}
+
+SetCustomTarget(*) {
+    global TARGET_EXE, TARGET_LABEL, configPath
+    result := InputBox("Enter the process name (e.g. spotify.exe, chrome.exe):", "Custom target", "w300 h120", TARGET_EXE)
+    if result.Result = "OK" && result.Value != "" {
+        TARGET_EXE := Trim(result.Value)
+        TARGET_LABEL := TARGET_EXE
+        IniWrite(TARGET_EXE, configPath, "Settings", "TargetExe")
+        IniWrite(TARGET_LABEL, configPath, "Settings", "TargetLabel")
+        UpdateTrayTip()
+    }
+}
+
+UpdateTrayTip() {
+    global TARGET_LABEL
+    A_IconTip := "AE Audio Ducker → " TARGET_LABEL
+}
+
+; --- Main loop (unchanged logic, just uses TARGET_EXE now) ---
 aeWasPlaying := false
-weSetPause := false   ; true only if *we* paused Spotify (so we know it's safe to resume)
-
+weSetPause := false
 SetTimer(CheckLoop, 250)
 
 CheckLoop() {
-    global aeWasPlaying, weSetPause
+    global aeWasPlaying, weSetPause, TARGET_EXE
 
     aePid := ProcessExist(AE_EXE)
     aePlaying := aePid ? IsProcessAudioActive(aePid) : false
 
     if (aePlaying && !aeWasPlaying) {
-        ; AE just started making sound.
-        ; Only pause Spotify if it's actually playing right now.
-        spPid := ProcessExist(SPOTIFY_EXE)
-        if (spPid && IsProcessAudioActive(spPid)) {
-            MediaCmd(SPOTIFY_EXE, 47)  ; APPCOMMAND_MEDIA_PAUSE
+        tgtPid := ProcessExist(TARGET_EXE)
+        if (tgtPid && IsProcessAudioActive(tgtPid)) {
+            MediaCmd(TARGET_EXE, 47)
             weSetPause := true
         }
     } else if (!aePlaying && aeWasPlaying) {
-        ; AE stopped. Only resume if we're the one who paused it.
         if (weSetPause) {
-            MediaCmd(SPOTIFY_EXE, 46)  ; APPCOMMAND_MEDIA_PLAY
+            MediaCmd(TARGET_EXE, 46)
             weSetPause := false
         }
     }
@@ -37,7 +90,7 @@ CheckLoop() {
 
 MediaCmd(exe, cmd) {
     if WinExist("ahk_exe " exe)
-        PostMessage(0x319, 0, cmd << 16, , "ahk_exe " exe)   ; fixed encoding
+        PostMessage(0x319, 0, cmd << 16, , "ahk_exe " exe)
 }
 
 GUID(str) {
@@ -46,7 +99,6 @@ GUID(str) {
     return buf
 }
 
-; Check: is this PID's audio session currently Active (rendering sound)?
 IsProcessAudioActive(pid) {
     static CLSID_MMDeviceEnumerator := GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}")
     static IID_IMMDeviceEnumerator   := GUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
